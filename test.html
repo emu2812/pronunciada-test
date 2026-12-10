@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thử chấm phát âm từng âm — Pronunciada</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 1.5rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.35rem; margin-bottom: .2rem; }
+  .note { background: #fff8e1; border: 1px solid #ffe082; border-radius: 8px; padding: .6rem .8rem; font-size: .92rem; }
+  .note b { color: #8d6e00; }
+  button, select { font: inherit; padding: .5rem .9rem; margin: .2rem .2rem .2rem 0; border-radius: 8px; border: 1px solid #999; background: #fff; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: #1565c0; color: #fff; border-color: #1565c0; }
+  button.record.recording { background: #b00020; color: #fff; border-color: #b00020; }
+  #langPicker button.on, #sentPicker button.on { background: #e3f2fd; border-color: #1565c0; }
+  #sentence { font-size: 1.5rem; font-weight: 700; margin: 1rem 0 .3rem; }
+  #sentMeta { color: #555; font-size: .9rem; margin: 0 0 .8rem; }
+  #meterWrap { height: 14px; background: #eee; border-radius: 7px; overflow: hidden; margin: .4rem 0; }
+  #meter { height: 100%; width: 0%; background: #43a047; }
+  #meter.hot { background: #e53935; }
+  #meterText { font-size: .9rem; color: #555; }
+  .warn { color: #b00020; font-weight: 600; }
+  .ok { color: #2e7d32; font-weight: 600; }
+  .phone { display: inline-block; padding: .1rem .45rem; margin: .1rem; border-radius: 6px; font-family: ui-monospace, monospace; }
+  .p-good { background: #c8e6c9; } .p-mid { background: #fff9c4; } .p-bad { background: #ffcdd2; }
+  table { border-collapse: collapse; margin-top: .8rem; width: 100%; }
+  td, th { padding: .3rem .6rem .3rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid #eee; }
+  .tone-bad { color: #b00020; font-weight: 700; }
+  .flag { background: #e1bee7; border-radius: 4px; padding: 0 .3rem; font-size: .85rem; }
+  #progress { margin: .6rem 0; }
+  .chip { display: inline-block; padding: .15rem .5rem; border-radius: 999px; border: 1px solid #bbb; margin: 0 .2rem .2rem 0; font-size: .88rem; }
+  .chip.done { background: #c8e6c9; border-color: #2e7d32; }
+  .chip.skipped { background: #eee; color: #666; }
+  #status { margin: .6rem 0; }
+  #diag { font-size: .9rem; color: #555; white-space: pre-line; }
+  #result { white-space: pre-wrap; font: .8rem ui-monospace, monospace; background: #f5f5f5; padding: .5rem; border-radius: 6px; }
+  footer { margin-top: 1.5rem; font-size: .85rem; color: #666; }
+</style>
+</head>
+<body>
+<h1>Thử chấm phát âm từng âm</h1>
+<p class="note">⚠️ <b>Điểm ở đây là TẠM THỜI, đang hiệu chỉnh</b> — ngưỡng “đạt” chưa chốt, sẽ hiệu chỉnh lại trên bản ghi của người học thật. Âm thanh <b>không rời khỏi máy của bạn</b>: chấm ngay trong trình duyệt, không tải lên máy chủ nào. Công cụ chấm: Pronunciada 1.3.0 (Apache-2.0), mô hình ZIPA (CC BY 4.0) — mô hình tải từ gói trình duyệt của dự án trên Hugging Face (tải 93 MB lần đầu, rồi lưu trên máy bạn; giải nén bằng fflate, MIT).</p>
+
+<p id="langPicker">
+  <button data-lang="en" class="on">🇬🇧 Tiếng Anh (Anh-Anh)</button>
+  <button data-lang="zh">🇨🇳 Tiếng Trung</button>
+  <button data-lang="ko">🇰🇷 Tiếng Hàn</button>
+</p>
+<p id="sentPicker"></p>
+<p id="progress"></p>
+
+<p id="sentence">…</p>
+<p id="sentMeta"></p>
+
+<p>
+  <button id="record" class="primary" disabled>🎙️ Ghi âm</button>
+  <button id="scoreBtn" disabled>📊 Chấm điểm</button>
+  <button id="sampleBtn" disabled>▶️ Chấm mẫu có sẵn</button>
+</p>
+<div id="meterWrap"><div id="meter"></div></div>
+<p id="meterText">Mức thu: — (bấm Ghi âm rồi đọc to, rõ)</p>
+<p id="diag"></p>
+
+<p>
+  <button id="retryBtn" disabled>🔁 Đọc lại</button>
+  <button id="nextBtn" class="primary" disabled>✔️ Đúng rồi — qua câu sau</button>
+  <button id="skipBtn">⏭️ Bỏ qua</button>
+</p>
+<p id="status">Đang tải công cụ chấm…</p>
+<div id="out"></div>
+<pre id="result" style="display:none"></pre>
+
+<footer>Mức “đạt” tạm thời: điểm tổng ≥ 75%. Đây chỉ là mốc thử nghiệm — người nói đúng vẫn có thể bị chấm thấp ở vài âm/thanh điệu, nên điểm từng âm mới là thứ để xem. Bỏ qua = không ✓, không XP, không mở khóa âm tiếp theo.</footer>
+
+<script src="pronunciada.js"></script>
+<script src="fflate.min.js"></script>
+<script>
+'use strict';
+// ---- Trạng thái -------------------------------------------------------------
+const PASS_TOTAL = 0.75; // TẠM THỜI — chưa chốt, sẽ hiệu chỉnh trên bản ghi người học thật.
+const LANG_NAMES = { en: 'Tiếng Anh (Anh-Anh)', zh: 'Tiếng Trung', ko: 'Tiếng Hàn' };
+const el = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const AUTOTEST = q.get('autotest') === '1';
+const MICTEST = q.get('mictest') === '1';
+// Mô hình chấm nằm trong gói trình duyệt của dự án trên Hugging Face
+// (pronunciada-browser.zip, 93 MB, ghim đúng commit) — file model.onnx trần
+// (52 MB) vượt giới hạn tải 25 MB/file qua trình duyệt của GitHub nên không
+// để kèm repo, và file model.q4.onnx lẻ trên HF KHÔNG dùng được: nó thiếu 7
+// đầu ra trung gian (enc0–enc5, final) nên bộ chấm không trả `scores`
+// (xem AGENT_PRONUNCIADA_STATUS.md) — cổng "qua câu sau" không bao giờ mở.
+// Trang tải zip về, giải nén chỉ lấy models/model.onnx (fflate, có lọc),
+// kiểm SHA-256 rồi lưu vào IndexedDB để lần sau khỏi tải lại.
+// ?zipUrl=... / ?modelUrl=... chỉ dùng để kiểm thử cục bộ (đúng byte file HF).
+const ZIP_URL = q.get('zipUrl') || 'https://huggingface.co/kimitonatsu/pronunciada/resolve/568fda17cd0064dc49fd4ded480e5dd7c002e3a0/browser/pronunciada-browser.zip';
+const ZIP_SHA256 = 'b096f9a2c54b58a880e90b74bf75db7d4f27e513a7391f87c6e2eff82cd6bfa8'; // LFS oid của zip trên HF
+const MODEL_ZIP_PATH = 'pronunciada-browser/models/model.onnx';
+const MODEL_SIZE = 52323977;
+const MODEL_SHA256 = 'b1daf6225cd93a792c7ea2b7159eb8fed11945a38a0af4deaabea06884228308';
+const MODEL_URL = q.get('modelUrl') || null; // file .onnx trần, chỉ để kiểm thử — KHÔNG dùng model.q4.onnx lẻ (thiếu `scores`)
+window.__errors = []; window.__failedFetches = [];
+window.addEventListener('error', (e) => window.__errors.push(String(e.message || e.error)));
+window.addEventListener('unhandledrejection', (e) => window.__errors.push('rejection: ' + String(e.reason)));
+
+const state = {
+  lang: 'en', idx: 0, targets: null,
+  scorer: null, scorerLang: null, modelBytes: null,
+  timings: {}, lastResult: null, lastSamples: null, lastDiag: null,
+  recording: null, meterMax: 0,
+  // progress[lang][idx] = 'todo' | 'passed' | 'skipped'
+  progress: { en: ['todo','todo','todo','todo'], zh: ['todo','todo','todo','todo'], ko: ['todo','todo','todo','todo'] },
+};
+const T = {}; // kết quả autotest
+
+function pct(p) { return (p === undefined || p === null) ? '—' : Math.round(100 * p) + '%'; }
+function dbfs(v) { return (20 * Math.log10(Math.max(1e-9, v))).toFixed(1) + ' dBFS'; }
+
+// ---- Nạp tài nguyên ---------------------------------------------------------
+async function bytes(url) {
+  const t0 = performance.now();
+  const r = await fetch(url);
+  if (!r.ok) { window.__failedFetches.push(url + ' HTTP ' + r.status); throw new Error('không tải được ' + url + ' (HTTP ' + r.status + ')'); }
+  const b = new Uint8Array(await r.arrayBuffer());
+  return { data: b, ms: Math.round(performance.now() - t0) };
+}
+// Cache IndexedDB (best-effort: đầy bộ nhớ / chế độ riêng tư thì bỏ qua).
+function idbOpen() {
+  return new Promise((res, rej) => {
+    let req;
+    try { req = indexedDB.open('pronunciada-test', 1); } catch (e) { rej(e); return; }
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+async function idbGet(key) {
+  try {
+    const db = await idbOpen();
+    const v = await new Promise((res, rej) => {
+      const t = db.transaction('kv', 'readonly').objectStore('kv').get(key);
+      t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error);
+    });
+    db.close(); return v;
+  } catch (e) { return undefined; }
+}
+async function idbPut(key, value) {
+  try {
+    const db = await idbOpen();
+    await new Promise((res, rej) => {
+      const t = db.transaction('kv', 'readwrite').objectStore('kv').put(value, key);
+      t.onsuccess = () => res(); t.onerror = () => rej(t.error);
+    });
+    db.close();
+  } catch (e) { /* bỏ qua */ }
+}
+// Lấy byte mô hình: cache IndexedDB -> tải zip HF + giải nén chỉ lấy model.onnx.
+async function loadModelBytes() {
+  const t0 = performance.now();
+  // 1. File .onnx trần qua ?modelUrl= (chỉ để kiểm thử).
+  if (MODEL_URL) {
+    const m = await bytes(MODEL_URL);
+    state.timings.model_fetch_ms = m.ms; state.timings.model_source = 'modelUrl';
+    return m.data;
+  }
+  // 2. Cache IndexedDB (khớp đúng zip đã ghim).
+  const cached = await idbGet('model');
+  if (cached && cached.zipSha === ZIP_SHA256 && cached.bytes && cached.bytes.length === MODEL_SIZE) {
+    state.timings.model_fetch_ms = Math.round(performance.now() - t0);
+    state.timings.model_source = 'indexeddb';
+    return cached.bytes;
+  }
+  // 3. Tải zip về (có tiến độ) rồi giải nén chỉ lấy model.onnx.
+  el('status').textContent = 'Đang tải mô hình chấm (93 MB, lần đầu)…';
+  const r = await fetch(ZIP_URL);
+  if (!r.ok) { window.__failedFetches.push(ZIP_URL + ' HTTP ' + r.status); throw new Error('không tải được gói mô hình (HTTP ' + r.status + ')'); }
+  const total = +r.headers.get('content-length') || 93220293;
+  const reader = r.body.getReader();
+  const chunks = []; let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); received += value.length;
+    el('status').textContent = 'Đang tải mô hình chấm: ' + (received / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(0) + ' MB…';
+  }
+  const zip = new Uint8Array(received);
+  let off = 0; for (const c of chunks) { zip.set(c, off); off += c.length; }
+  state.timings.model_zip_fetch_ms = Math.round(performance.now() - t0);
+  const t1 = performance.now();
+  const out = await new Promise((res, rej) => {
+    fflate.unzip(zip, { filter: (f) => f.name === MODEL_ZIP_PATH }, (err, o) => err ? rej(err) : res(o));
+  });
+  const modelBytes = out[MODEL_ZIP_PATH];
+  if (!modelBytes || modelBytes.length !== MODEL_SIZE) throw new Error('giải nén mô hình thất bại (sai kích thước)');
+  state.timings.model_extract_ms = Math.round(performance.now() - t1);
+  // 4. Kiểm SHA-256 rồi lưu cache.
+  const digest = await crypto.subtle.digest('SHA-256', modelBytes);
+  const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (hex !== MODEL_SHA256) throw new Error('mô hình tải về không khớp SHA-256');
+  await idbPut('model', { zipSha: ZIP_SHA256, bytes: modelBytes });
+  state.timings.model_fetch_ms = Math.round(performance.now() - t0);
+  state.timings.model_source = 'zip';
+  return modelBytes;
+}
+async function ensureScorer(lang) {
+  if (state.scorer && state.scorerLang === lang) return;
+  if (state.scorer) { try { state.scorer.free(); } catch (e) {} state.scorer = null; }
+  el('status').textContent = 'Đang tải mô hình chấm (' + LANG_NAMES[lang] + ')…';
+  if (!state.modelBytes) {
+    state.modelBytes = await loadModelBytes();
+  }
+  const b = await bytes('models/pronunciada-' + lang + '.bin');
+  state.timings['bundle_fetch_ms_' + lang] = b.ms;
+  const t0 = performance.now();
+  state.scorer = createPronunciationScorer(Module, state.modelBytes, b.data);
+  state.scorerLang = lang;
+  state.timings['create_ms_' + lang] = Math.round(performance.now() - t0);
+}
+
+// ---- Âm thanh: giải mã -> mono 16 kHz ---------------------------------------
+async function decode16k(arrayBuffer) {
+  const ctx = new AudioContext();
+  const audio = await ctx.decodeAudioData(arrayBuffer).finally(() => ctx.close());
+  const off = new OfflineAudioContext(1, Math.ceil(audio.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = audio; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0).slice();
+}
+// Chẩn đoán mức thu (kết quả WASM không trả kèm chẩn đoán âm thanh, nên trang tự
+// tính tương đương từ mẫu đã giải mã: đỉnh / RMS / tỉ lệ mẫu bị cắt đỉnh).
+function diagnose(samples) {
+  let peak = 0, sumSq = 0, clipped = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.abs(samples[i]);
+    if (v > peak) peak = v;
+    sumSq += samples[i] * samples[i];
+    if (v >= 0.999) clipped++;
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+  const d = { peak_dbfs: +dbfs(peak).replace(' dBFS',''), rms_dbfs: +(20 * Math.log10(Math.max(1e-9, rms))).toFixed(1),
+              clipped_share: +(clipped / Math.max(1, samples.length)).toFixed(4), duration_s: +(samples.length / 16000).toFixed(2) };
+  d.warnings = [];
+  if (d.peak_dbfs < -30) d.warnings.push('Nói nhỏ quá (đỉnh ' + d.peak_dbfs + ' dBFS) — đọc to hơn rồi chấm lại.');
+  if (d.rms_dbfs < -40) d.warnings.push('Tiếng thu vào rất nhỏ — kiểm tra mic / đọc gần mic hơn.');
+  if (d.clipped_share > 0.01 || d.peak_dbfs >= -1) d.warnings.push('Âm bị vỡ (cắt đỉnh ' + (d.clipped_share * 100).toFixed(1) + '%) — đọc nhỏ lại / lùi xa mic một chút.');
+  d.retry_recommended = d.warnings.length > 0;
+  return d;
+}
+
+// ---- Chấm: đường đi duy nhất qua scorer của trang ---------------------------
+function scoreAudio(samples, target) {
+  const t0 = performance.now();
+  const result = state.scorer.score(samples, 16000, JSON.stringify(target), 0.5);
+  result._score_ms = Math.round(performance.now() - t0);
+  if (result.error) throw new Error(result.error);
+  return result;
+}
+function cur() { return state.targets[state.lang][state.idx]; }
+function passProvisional(result) { return result.scores && result.scores.total >= PASS_TOTAL; }
+
+// ---- Hiển thị kết quả -------------------------------------------------------
+function phoneClass(p) { return p < 0.5 ? 'p-bad' : (p < 0.8 ? 'p-mid' : 'p-good'); }
+function showResult(result, diag) {
+  state.lastResult = result;
+  const total = result.scores ? result.scores.total : result.prob;
+  const passed = passProvisional(result);
+  let html = '<p>Điểm tổng câu: <b>' + pct(total) + '</b>'
+    + ' &nbsp;·&nbsp; độ chính xác: ' + pct(result.scores && result.scores.accuracy)
+    + ' &nbsp;·&nbsp; trôi chảy: ' + pct(result.scores && result.scores.fluency)
+    + ' &nbsp;·&nbsp; chấm trong ' + result._score_ms + ' ms</p>';
+  html += passed
+    ? '<p class="ok">✔ Đạt mốc tạm thời (≥ 75%). Mốc này chưa chốt — xem điểm từng âm bên dưới mới là chính.</p>'
+    : '<p class="warn">Chưa đạt mốc tạm thời 75% — đọc lại thoải mái, không bị trừ gì. (Mốc tạm thời, chưa chốt.)</p>';
+  if (diag) {
+    html += '<p id="diagLine">Mức thu: đỉnh ' + diag.peak_dbfs + ' dBFS · RMS ' + diag.rms_dbfs + ' dBFS · cắt đỉnh ' + (diag.clipped_share * 100).toFixed(1) + '%'
+      + (diag.warnings.length ? '<br><span class="warn">' + diag.warnings.join('<br>') + '</span>' : ' <span class="ok">— mức thu ổn.</span>') + '</p>';
+  }
+  html += '<table><tr><th>Từ / âm tiết</th><th>Điểm</th><th>Từng âm (điểm)</th></tr>';
+  for (const w of result.words) {
+    // Gắn cờ ZH/KO: tra target theo chỉ số từ/âm để biết thanh điệu, âm bật hơi/căng.
+    const targetWord = (cur().target.words || [])[result.words.indexOf(w)];
+    let extra = '';
+    if (state.lang === 'zh' && w.syllables) {
+      const tones = w.syllables.map((s, si) => {
+        if (s.tone_expected === null || s.tone_expected === undefined) return null;
+        const bad = s.tone_heard !== s.tone_expected;
+        return (s.text || '?') + ': cần thanh ' + s.tone_expected + ', nghe thanh ' + s.tone_heard
+          + ' (' + pct(s.tone_prob) + ')' + (bad ? ' ⚠️' : ' ✓');
+      }).filter(Boolean);
+      if (tones.length) extra = '<br><span class="' + (tones.some((t) => t.includes('⚠️')) ? 'tone-bad' : '') + '">Thanh điệu: ' + tones.join(' · ') + '</span>';
+    }
+    if (state.lang === 'ko' && targetWord) {
+      const flags = [];
+      targetWord.syllables.forEach((s) => s.phones.forEach((p) => {
+        if (p.ipa && p.ipa.includes('ʰ')) flags.push(p.ipa + ' bật hơi');
+        if (p.tense === true) flags.push(p.ipa + ' căng');
+      }));
+      if (flags.length) extra = '<br><span class="flag">' + [...new Set(flags)].join(' · ') + '</span>';
+    }
+    const phones = w.phones.map((p) =>
+      '<span class="phone ' + phoneClass(p.prob) + '">' + p.ipa + ' ' + pct(p.prob) + '</span>').join(' ');
+    html += '<tr><td><b>' + w.text + '</b>' + (w.omitted ? ' <span class="warn">(bỏ sót)</span>' : '') + extra + '</td>'
+      + '<td>' + pct(w.prob) + '</td><td>' + phones + '</td></tr>';
+  }
+  html += '</table>';
+  html += '<p style="font-size:.9rem;color:#555">Xanh ≥ 80% · vàng 50–79% · đỏ &lt; 50%. Bấm vào từng âm để xem điểm — điểm từng âm mới là thứ để sửa, không phải điểm tổng.</p>';
+  el('out').innerHTML = html;
+  el('nextBtn').disabled = !passed;
+  el('retryBtn').disabled = false;
+  if (passed) state.progress[state.lang][state.idx] = 'passed';
+  renderProgress();
+}
+
+// ---- Chọn ngôn ngữ / câu ----------------------------------------------------
+function renderPickers() {
+  const sp = el('sentPicker'); sp.innerHTML = '';
+  state.targets[state.lang].forEach((s, i) => {
+    const b = document.createElement('button');
+    b.textContent = (i + 1) + '. ' + (s.text.length > 34 ? s.text.slice(0, 34) + '…' : s.text);
+    if (i === state.idx) b.classList.add('on');
+    b.onclick = () => selectSentence(i);
+    sp.appendChild(b);
+  });
+  el('sentence').textContent = cur().text;
+  el('sentMeta').textContent = LANG_NAMES[state.lang] + ' · câu ' + (state.idx + 1) + '/4'
+    + (cur().sample_wav ? ' · có bản mẫu để chấm thử không cần mic' : ' · chưa có bản mẫu — dùng mic để đọc');
+  el('sampleBtn').disabled = !cur().sample_wav || !state.scorer;
+  el('scoreBtn').disabled = true; el('nextBtn').disabled = true; el('retryBtn').disabled = false;
+  el('out').innerHTML = ''; el('diag').textContent = '';
+  state.lastResult = null; state.lastSamples = null;
+}
+function renderProgress() {
+  const icons = { todo: '○', passed: '✔', skipped: '⏭' };
+  el('progress').innerHTML = state.targets[state.lang].map((s, i) =>
+    '<span class="chip ' + (state.progress[state.lang][i] === 'passed' ? 'done' : state.progress[state.lang][i] === 'skipped' ? 'skipped' : '') + '">'
+    + icons[state.progress[state.lang][i]] + ' Câu ' + (i + 1)
+    + (state.progress[state.lang][i] === 'skipped' ? ' (đã bỏ qua)' : state.progress[state.lang][i] === 'passed' ? ' (đạt tạm thời)' : '')
+    + '</span>').join('');
+}
+async function selectLang(lang) {
+  state.lang = lang;
+  document.querySelectorAll('#langPicker button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
+  el('status').textContent = 'Đang tải công cụ chấm (' + LANG_NAMES[lang] + ')…';
+  try {
+    await ensureScorer(lang);
+    el('status').textContent = 'Sẵn sàng. Chọn câu rồi bấm Ghi âm và đọc to, rõ.';
+    el('record').disabled = false;
+  } catch (e) {
+    el('status').textContent = 'Lỗi tải mô hình: ' + e.message;
+  }
+  renderPickers();
+}
+function selectSentence(i) {
+  state.idx = i;
+  renderPickers();
+}
+document.querySelectorAll('#langPicker button').forEach((b) => { b.onclick = () => selectLang(b.dataset.lang); });
+
+// ---- Ghi âm -----------------------------------------------------------------
+el('record').onclick = async () => {
+  if (state.recording) { state.recording.rec.stop(); return; } // bấm lần 2 = dừng
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (e) {
+    el('status').textContent = 'Không mở được mic: ' + e.message + ' — kiểm tra quyền mic của trình duyệt.';
+    return;
+  }
+  const track = stream.getAudioTracks()[0];
+  const settings = track.getSettings ? track.getSettings() : {};
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser(); analyser.fftSize = 512;
+  src.connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  let meterTimer = setInterval(() => {
+    analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i] - 128) / 128; if (v > peak) peak = v; }
+    if (peak > state.meterMax) state.meterMax = peak;
+    const pctv = Math.min(100, Math.round(peak * 100));
+    el('meter').style.width = pctv + '%';
+    el('meter').classList.toggle('hot', peak >= 0.98);
+    el('meterText').textContent = 'Mức thu: ' + dbfs(peak) + (peak < 0.03 ? ' — quá nhỏ, đọc to hơn' : peak >= 0.98 ? ' — quá to, sắp vỡ tiếng' : ' — ổn');
+  }, 100);
+  const chunks = [];
+  const rec = new MediaRecorder(stream);
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    clearInterval(meterTimer);
+    stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {});
+    state.recording = null;
+    el('record').textContent = '🎙️ Ghi âm'; el('record').classList.remove('recording');
+    el('status').textContent = 'Đang xử lý bản ghi…';
+    try {
+      const samples = await decode16k(await new Blob(chunks).arrayBuffer());
+      state.lastSamples = samples;
+      const diag = diagnose(samples);
+      state.lastDiag = diag;
+      el('diag').textContent = 'Mức thu: đỉnh ' + diag.peak_dbfs + ' dBFS · RMS ' + diag.rms_dbfs + ' dBFS · cắt đỉnh ' + (diag.clipped_share * 100).toFixed(1) + '%'
+        + (diag.warnings.length ? '\n⚠️ ' + diag.warnings.join('\n⚠️ ') : '\n✓ Mức thu ổn — bấm “Chấm điểm”.');
+      el('status').textContent = 'Đã ghi ' + diag.duration_s + ' s. Bấm “Chấm điểm” để chấm, hoặc “Đọc lại” để ghi lại.';
+      el('scoreBtn').disabled = false;
+    } catch (e) {
+      el('status').textContent = 'Lỗi xử lý bản ghi: ' + e.message;
+    }
+  };
+  state.recording = { rec, stream };
+  state.meterMax = 0;
+  rec.start();
+  el('record').textContent = '⏹️ Dừng ghi'; el('record').classList.add('recording');
+  el('status').textContent = 'Đang ghi… đọc câu trên màn hình. Mic: EC/NS/AGC tắt, cài đặt thực tế: '
+    + JSON.stringify({ echoCancellation: settings.echoCancellation, noiseSuppression: settings.noiseSuppression, autoGainControl: settings.autoGainControl });
+};
+
+// ---- Chấm -------------------------------------------------------------------
+el('scoreBtn').onclick = async () => {
+  if (!state.lastSamples) return;
+  el('status').textContent = 'Đang chấm…';
+  try {
+    const r = scoreAudio(state.lastSamples, cur().target);
+    showResult(r, state.lastDiag);
+    el('status').textContent = 'Đã chấm xong trong ' + r._score_ms + ' ms.';
+  } catch (e) { el('status').textContent = 'Lỗi chấm: ' + e.message; }
+};
+el('sampleBtn').onclick = async () => {
+  const s = cur();
+  if (!s.sample_wav) return;
+  el('status').textContent = 'Đang chấm bản mẫu có sẵn…';
+  try {
+    const samples = await decode16k((await bytes('samples/' + s.sample_wav.split('/').pop())).data.buffer);
+    const diag = diagnose(samples);
+    state.lastSamples = samples; state.lastDiag = diag;
+    const r = scoreAudio(samples, s.target);
+    showResult(r, diag);
+    el('status').textContent = 'Đã chấm bản mẫu trong ' + r._score_ms + ' ms (giọng mẫu, không phải giọng của bạn).';
+  } catch (e) { el('status').textContent = 'Lỗi chấm mẫu: ' + e.message; }
+};
+
+// ---- Luồng đọc lại / qua câu / bỏ qua ---------------------------------------
+el('retryBtn').onclick = () => {
+  el('out').innerHTML = ''; el('diag').textContent = ''; el('status').textContent = 'Đọc lại nhé — bấm Ghi âm rồi đọc câu này lần nữa, bao nhiêu lần cũng được.';
+  el('nextBtn').disabled = true; el('scoreBtn').disabled = true;
+  state.lastResult = null; state.lastSamples = null;
+};
+el('nextBtn').onclick = () => {
+  if (!state.lastResult || !passProvisional(state.lastResult)) return; // cổng: chỉ mở khi đạt mốc tạm thời
+  const next = (state.idx + 1) % 4;
+  el('status').textContent = '✔ Ghi nhận đạt (tạm thời). Qua câu sau.';
+  selectSentence(next);
+};
+el('skipBtn').onclick = () => {
+  state.progress[state.lang][state.idx] = 'skipped';
+  el('out').innerHTML = ''; el('diag').textContent = '';
+  el('status').textContent = 'Đã bỏ qua câu này — không ✓, không XP, không mở khóa âm tiếp theo.';
+  el('nextBtn').disabled = true; el('scoreBtn').disabled = true;
+  state.lastResult = null; state.lastSamples = null;
+  const next = (state.idx + 1) % 4;
+  renderProgress();
+  selectSentence(next);
+};
+
+// ---- Khởi động ---------------------------------------------------------------
+async function start() {
+  try {
+    state.targets = await (await fetch('targets.json')).json();
+  } catch (e) {
+    el('status').textContent = 'Không tải được targets.json: ' + e.message;
+    if (AUTOTEST || MICTEST) { T.error = 'targets.json: ' + e.message; finishTest(); }
+    return;
+  }
+  if (AUTOTEST) { await runAutotest(); return; }
+  if (MICTEST) { await runMictest(); return; }
+  renderPickers();
+  await selectLang('en');
+}
+
+var Module = {
+  locateFile: (path) => path,
+  onRuntimeInitialized: () => { start().catch((e) => {
+    el('status').textContent = 'Lỗi khởi động: ' + e.message;
+    if (AUTOTEST || MICTEST) { T.error = String(e); finishTest(); }
+  }); },
+};
+
+// ---- Tự kiểm (chạy khi ?autotest=1) ------------------------------------------
+function finishTest() {
+  T.console_errors = window.__errors;
+  T.failed_fetches = window.__failedFetches;
+  T.model_source = state.timings.model_source || null;
+  T.model_fetch_ms = state.timings.model_fetch_ms || null;
+  T.model_zip_fetch_ms = state.timings.model_zip_fetch_ms || null;
+  T.model_extract_ms = state.timings.model_extract_ms || null;
+  T.js_heap = (performance.memory ? { used: performance.memory.usedJSHeapSize, total: performance.memory.totalJSHeapSize } : null);
+  T.wasm_heap_bytes = (typeof Module !== 'undefined' && Module.HEAPU8) ? Module.HEAPU8.byteLength : null;
+  el('result').style.display = 'block';
+  el('result').textContent = JSON.stringify(T, null, 1);
+  document.title = 'DONE';
+}
+async function runAutotest() {
+  T.langs = {};
+  try {
+    for (const lang of ['en', 'zh', 'ko']) {
+      const t0 = performance.now();
+      await ensureScorer(lang);
+      const s = state.targets[lang][0];
+      const wav = await bytes('samples/' + s.sample_wav.split('/').pop());
+      const samples = await decode16k(wav.data.buffer);
+      const r = scoreAudio(samples, s.target);
+      // Hiển thị qua đúng đường render của trang rồi đếm phần tử DOM thật.
+      state.lang = lang; state.idx = 0;
+      showResult(r, diagnose(samples));
+      const phoneSpans = document.querySelectorAll('#out .phone').length;
+      const wordRows = document.querySelectorAll('#out table tr').length - 1;
+      T.langs[lang] = {
+        sentence: s.text.slice(0, 40), audio_s: +(samples.length / 16000).toFixed(2),
+        fetch_ms: state.timings.model_fetch_ms, bundle_fetch_ms: state.timings['bundle_fetch_ms_' + lang],
+        create_ms: state.timings['create_ms_' + lang], score_ms: r._score_ms,
+        prob: +r.prob.toFixed(4), total: +(r.scores ? r.scores.total : 0).toFixed(4),
+        accuracy: +(r.scores ? r.scores.accuracy : 0).toFixed(4),
+        words: r.words.length, word_rows_rendered: wordRows, phone_spans_rendered: phoneSpans,
+        tone_annotations: (el('out').innerHTML.match(/Thanh điệu:/g) || []).length,
+        ko_flags: document.querySelectorAll('#out .flag').length,
+        next_enabled_after_pass: !el('nextBtn').disabled,
+      };
+      T.langs[lang].total_load_ms = Math.round(performance.now() - t0);
+    }
+    // Cổng “qua câu sau” phải KHÔNG mở khi chấm trượt: chấm giọng EN vào câu EN khác.
+    await ensureScorer('en');
+    state.lang = 'en'; state.idx = 1;
+    const wrongWav = await bytes('samples/en_gb.wav');
+    const wrongSamples = await decode16k(wrongWav.data.buffer);
+    const wrong = scoreAudio(wrongSamples, state.targets.en[1].target);
+    showResult(wrong, diagnose(wrongSamples));
+    T.negative_gate = { total: +(wrong.scores ? wrong.scores.total : 0).toFixed(4),
+      prob: +wrong.prob.toFixed(4), next_enabled: !el('nextBtn').disabled,
+      gate_blocks_advance: el('nextBtn').disabled };
+    // Nút Bỏ qua: bấm thật qua DOM — phải đánh dấu skipped, không có điểm, không mở cổng.
+    state.lang = 'en'; state.idx = 1; renderPickers();
+    el('skipBtn').click();
+    T.skip_flow = { progress_en_2: state.progress.en[1], idx_after_skip: state.idx,
+      score_cleared: el('out').innerHTML === '', next_disabled_after_skip: el('nextBtn').disabled };
+    // Nút Đọc lại: phải xóa kết quả và tắt cổng qua câu.
+    state.lang = 'en'; state.idx = 0; renderPickers();
+    showResult(T._lastGood || { scores: { total: 0.9, accuracy: 0.9, fluency: 0.9 }, prob: 0.99, _score_ms: 0, words: [] }, null);
+    el('retryBtn').click();
+    T.retry_flow = { out_cleared: el('out').innerHTML === '', next_disabled: el('nextBtn').disabled };
+  } catch (e) {
+    T.error = String(e && e.stack || e);
+  }
+  finishTest();
+}
+
+// ---- Tự kiểm mic (?mictest=1, chạy với Chrome fake-audio) --------------------
+async function runMictest() {
+  try {
+    await selectLang('en');
+    state.idx = 0; renderPickers();
+    el('record').click(); // bắt đầu ghi (fake device phát samples/en_gb.wav)
+    const t0 = Date.now();
+    await new Promise((r) => setTimeout(r, 6000));
+    const meterMaxDuring = state.meterMax;
+    el('record').click(); // dừng
+    // Đợi xử lý bản ghi xong (nút Chấm điểm bật).
+    for (let i = 0; i < 30; i++) { if (!el('scoreBtn').disabled) break; await new Promise((r) => setTimeout(r, 500)); }
+    T.mic = { meter_max: +meterMaxDuring.toFixed(3), score_btn_enabled: !el('scoreBtn').disabled,
+      diag: state.lastDiag };
+    if (!el('scoreBtn').disabled) {
+      el('scoreBtn').click();
+      for (let i = 0; i < 20; i++) { if (state.lastResult) break; await new Promise((r) => setTimeout(r, 300)); }
+      const r = state.lastResult;
+      T.mic.scored = !!r;
+      if (r) {
+        T.mic.prob = +r.prob.toFixed(4); T.mic.total = +(r.scores ? r.scores.total : 0).toFixed(4);
+        T.mic.score_ms = r._score_ms; T.mic.words = r.words.length;
+        T.mic.phone_spans = document.querySelectorAll('#out .phone').length;
+        T.mic.next_enabled = !el('nextBtn').disabled;
+      }
+    }
+    T.mic.elapsed_ms = Date.now() - t0;
+  } catch (e) {
+    T.error = String(e && e.stack || e);
+  }
+  finishTest();
+}
+</script>
+<script src="pronunciada-wasm-main.js"></script>
+</body>
+</html>
