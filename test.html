@@ -84,6 +84,8 @@ const el = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const AUTOTEST = q.get('autotest') === '1';
 const MICTEST = q.get('mictest') === '1';
+const RACETEST = q.get('racetest') === '1';
+const METERTEST = q.get('metertest') === '1';
 // Mô hình chấm nằm trong gói trình duyệt của dự án trên Hugging Face
 // (pronunciada-browser.zip, 93 MB, ghim đúng commit) — file model.onnx trần
 // (52 MB) vượt giới hạn tải 25 MB/file qua trình duyệt của GitHub nên không
@@ -108,6 +110,8 @@ const state = {
   scorer: null, scorerLang: null, modelBytes: null,
   timings: {}, lastResult: null, lastSamples: null, lastDiag: null,
   recording: null, meterMax: 0,
+  scorerGen: 0, // tăng mỗi lần selectLang: lần tải scorer cũ hơn thì bỏ, không được ghi đè scorer mới
+  meterWindow: [], // {t, peak} — đỉnh tức thời trong 1 giây gần nhất, để đồng hồ live không tụt sai giữa các từ
   // progress[lang][idx] = 'todo' | 'passed' | 'skipped'
   progress: { en: ['todo','todo','todo','todo'], zh: ['todo','todo','todo','todo'], ko: ['todo','todo','todo','todo'] },
 };
@@ -202,19 +206,37 @@ async function loadModelBytes() {
   state.timings.model_source = 'zip';
   return modelBytes;
 }
-async function ensureScorer(lang) {
-  if (state.scorer && state.scorerLang === lang) return;
+async function ensureScorer(lang, gen) {
+  // gen: số thế hệ lúc selectLang gọi. Sau mỗi await, nếu gen đã cũ thì dừng
+  // ngay, KHÔNG cài scorer nữa — chặn đua khi bấm đổi ngôn ngữ nhanh trên mạng chậm.
+  if (gen !== undefined && gen !== state.scorerGen) return false;
+  if (state.scorer && state.scorerLang === lang) return true;
   if (state.scorer) { try { state.scorer.free(); } catch (e) {} state.scorer = null; }
   el('status').textContent = 'Đang tải mô hình chấm (' + LANG_NAMES[lang] + ')…';
   if (!state.modelBytes) {
     state.modelBytes = await loadModelBytes();
   }
+  if (gen !== undefined && gen !== state.scorerGen) return false;
   const b = await bytes('models/pronunciada-' + lang + '.bin');
+  if (gen !== undefined && gen !== state.scorerGen) return false;
   state.timings['bundle_fetch_ms_' + lang] = b.ms;
   const t0 = performance.now();
   state.scorer = createPronunciationScorer(Module, state.modelBytes, b.data);
   state.scorerLang = lang;
   state.timings['create_ms_' + lang] = Math.round(performance.now() - t0);
+  return true;
+}
+// Trước khi chấm: scorer phải khớp đúng ngôn ngữ đang chọn; nếu không thì tải
+// lại đúng gói rồi mới chấm. Trả false + hiện câu dễ hiểu khi tải lại thất bại.
+async function ensureScorerForCurrentLang() {
+  if (state.scorer && state.scorerLang === state.lang) return true;
+  try { await ensureScorer(state.lang); } catch (e) {
+    el('status').textContent = 'Đang tải lại gói chấm, bấm Chấm điểm lại sau một chút.';
+    return false;
+  }
+  if (state.scorer && state.scorerLang === state.lang) return true;
+  el('status').textContent = 'Đang tải lại gói chấm, bấm Chấm điểm lại sau một chút.';
+  return false;
 }
 
 // ---- Âm thanh: giải mã -> mono 16 kHz ---------------------------------------
@@ -337,16 +359,22 @@ function renderProgress() {
     + '</span>').join('');
 }
 async function selectLang(lang) {
+  const gen = ++state.scorerGen; // lần chọn này là mới nhất; lần cũ hơn phải bỏ
   state.lang = lang;
-  document.querySelectorAll('#langPicker button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
+  document.querySelectorAll('#langPicker button').forEach((b) => { b.classList.toggle('on', b.dataset.lang === lang); b.disabled = true; });
+  el('record').disabled = true; el('scoreBtn').disabled = true; el('sampleBtn').disabled = true;
   el('status').textContent = 'Đang tải công cụ chấm (' + LANG_NAMES[lang] + ')…';
   try {
-    await ensureScorer(lang);
+    await ensureScorer(lang, gen);
+    if (gen !== state.scorerGen) return; // đã có lần chọn mới hơn — không động UI nữa
     el('status').textContent = 'Sẵn sàng. Chọn câu rồi bấm Ghi âm và đọc to, rõ.';
     el('record').disabled = false;
   } catch (e) {
+    if (gen !== state.scorerGen) return;
     el('status').textContent = 'Lỗi tải mô hình: ' + e.message;
   }
+  if (gen !== state.scorerGen) return;
+  document.querySelectorAll('#langPicker button').forEach((b) => { b.disabled = false; });
   renderPickers();
 }
 function selectSentence(i) {
@@ -377,10 +405,28 @@ el('record').onclick = async () => {
     let peak = 0;
     for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i] - 128) / 128; if (v > peak) peak = v; }
     if (peak > state.meterMax) state.meterMax = peak;
-    const pctv = Math.min(100, Math.round(peak * 100));
+    // Đồng hồ live dùng mức trượt: đỉnh lớn nhất trong 1 giây gần nhất.
+    // Giữa các từ / cuối câu có khoảng lặng ngắn, đỉnh tức thời tụt xuống gần 0
+    // nhưng giọng vẫn to — hiện mức tức thời làm người đọc tưởng mic kém.
+    const now = performance.now();
+    state.meterWindow.push({ t: now, peak });
+    while (state.meterWindow.length && now - state.meterWindow[0].t > 1000) state.meterWindow.shift();
+    let winMax = 0;
+    for (const w of state.meterWindow) if (w.peak > winMax) winMax = w.peak;
+    const pctv = Math.min(100, Math.round(winMax * 100));
     el('meter').style.width = pctv + '%';
-    el('meter').classList.toggle('hot', peak >= 0.98);
-    el('meterText').textContent = 'Mức thu: ' + dbfs(peak) + (peak < 0.03 ? ' — quá nhỏ, đọc to hơn' : peak >= 0.98 ? ' — quá to, sắp vỡ tiếng' : ' — ổn');
+    el('meter').classList.toggle('hot', winMax >= 0.98);
+    // Chỉ cảnh báo "quá nhỏ" khi cửa sổ 1 giây đã đầy mà mức vẫn thấp:
+    // lúc mới bấm ghi, mic chưa kịp đưa tiếng vào (~0,4 s đầu gần như lặng)
+    // nên mức trượt còn thấp — đó là chưa nghe được gì, không phải mic kém.
+    const windowSpan = state.meterWindow.length ? now - state.meterWindow[0].t : 0;
+    let meterLabel;
+    if (winMax >= 0.98) meterLabel = ' — quá to, sắp vỡ tiếng';
+    else if (winMax < 0.03 && windowSpan >= 900) meterLabel = ' — quá nhỏ, đọc to hơn';
+    else if (winMax < 0.03) meterLabel = ' — đang nghe…';
+    else meterLabel = ' — ổn';
+    el('meterText').textContent = 'Mức thu: ' + (winMax > 0 ? dbfs(winMax) : '—') + meterLabel
+      + ' · to nhất từ đầu buổi ghi: ' + (state.meterMax > 0 ? dbfs(state.meterMax) : '—');
   }, 100);
   const chunks = [];
   const rec = new MediaRecorder(stream);
@@ -389,6 +435,9 @@ el('record').onclick = async () => {
     clearInterval(meterTimer);
     stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {});
     state.recording = null;
+    // Xóa chữ mức live cũ: từ đây chỉ giữ kết luận từ diagnose() (đo trên toàn bộ bản ghi).
+    el('meter').style.width = '0%'; el('meter').classList.remove('hot');
+    el('meterText').textContent = 'Đã dừng ghi.';
     el('record').textContent = '🎙️ Ghi âm'; el('record').classList.remove('recording');
     el('status').textContent = 'Đang xử lý bản ghi…';
     try {
@@ -405,7 +454,7 @@ el('record').onclick = async () => {
     }
   };
   state.recording = { rec, stream };
-  state.meterMax = 0;
+  state.meterMax = 0; state.meterWindow = [];
   rec.start();
   el('record').textContent = '⏹️ Dừng ghi'; el('record').classList.add('recording');
   el('status').textContent = 'Đang ghi… đọc câu trên màn hình. Mic: EC/NS/AGC tắt, cài đặt thực tế: '
@@ -415,6 +464,7 @@ el('record').onclick = async () => {
 // ---- Chấm -------------------------------------------------------------------
 el('scoreBtn').onclick = async () => {
   if (!state.lastSamples) return;
+  if (!(await ensureScorerForCurrentLang())) return; // scorer đang là ngôn ngữ khác thì tải lại đúng gói trước
   el('status').textContent = 'Đang chấm…';
   try {
     const r = scoreAudio(state.lastSamples, cur().target);
@@ -425,6 +475,7 @@ el('scoreBtn').onclick = async () => {
 el('sampleBtn').onclick = async () => {
   const s = cur();
   if (!s.sample_wav) return;
+  if (!(await ensureScorerForCurrentLang())) return; // scorer đang là ngôn ngữ khác thì tải lại đúng gói trước
   el('status').textContent = 'Đang chấm bản mẫu có sẵn…';
   try {
     const samples = await decode16k((await bytes('samples/' + s.sample_wav.split('/').pop())).data.buffer);
@@ -470,6 +521,8 @@ async function start() {
   }
   if (AUTOTEST) { await runAutotest(); return; }
   if (MICTEST) { await runMictest(); return; }
+  if (RACETEST) { await runRacetest(); return; }
+  if (METERTEST) { await runMetertest(); return; }
   renderPickers();
   await selectLang('en');
 }
@@ -577,6 +630,95 @@ async function runMictest() {
       }
     }
     T.mic.elapsed_ms = Date.now() - t0;
+  } catch (e) {
+    T.error = String(e && e.stack || e);
+  }
+  finishTest();
+}
+
+// ---- Tự kiểm đua (?racetest=1) ------------------------------------------------
+// Bấm đổi ngôn ngữ nhanh không chờ, mô phỏng mạng 4G chậm (trì hoãn tải .bin
+// thêm 1.200 ms): cuối mỗi chuỗi, scorer phải khớp đúng ngôn ngữ cuối và
+// chấm câu của ngôn ngữ đó phải ra điểm.
+async function runRacetest() {
+  T.race = { sequences: [] };
+  try {
+    const origBytes = window.bytes;
+    window.bytes = async (url) => {
+      if (url.includes('.bin')) await new Promise((r) => setTimeout(r, 1200));
+      return origBytes(url);
+    };
+    const seqs = [['en','zh','en'], ['zh','en','zh'], ['en','ko','en'], ['ko','en','ko']];
+    for (const seq of seqs) {
+      const last = seq[seq.length - 1];
+      for (const l of seq) { selectLang(l); } // bấm nhanh, không await
+      let ok = false;
+      for (let i = 0; i < 100; i++) {
+        if (state.scorerLang === last && state.lang === last && !el('record').disabled) { ok = true; break; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      const entry = { seq: seq.join('→'), settled: ok, lang: state.lang, scorerLang: state.scorerLang,
+        record_enabled: !el('record').disabled,
+        lang_buttons_enabled: ![...document.querySelectorAll('#langPicker button')].some((b) => b.disabled) };
+      if (ok) {
+        const s = state.targets[last][0];
+        const wav = await bytes('samples/' + s.sample_wav.split('/').pop());
+        const samples = await decode16k(wav.data.buffer);
+        const r = scoreAudio(samples, s.target);
+        entry.prob = +r.prob.toFixed(4); entry.total = +(r.scores ? r.scores.total : 0).toFixed(4);
+        entry.accuracy = +(r.scores ? r.scores.accuracy : 0).toFixed(4);
+        entry.scores_present = !!(r.scores && r.scores.total > 0);
+      }
+      T.race.sequences.push(entry);
+    }
+    // Cổng: bấm "Chấm điểm" khi scorer đang là ngôn ngữ khác — trang phải tự
+    // tải lại đúng gói rồi chấm được, không hiện lỗi bundle.
+    window.bytes = origBytes;
+    state.lang = 'en'; state.idx = 0; renderPickers();
+    await ensureScorer('zh'); // cố tình để scorer là zh trong khi lang là en
+    const s = state.targets.en[0];
+    const wav = await bytes('samples/' + s.sample_wav.split('/').pop());
+    state.lastSamples = await decode16k(wav.data.buffer);
+    el('scoreBtn').disabled = false;
+    el('scoreBtn').click();
+    let scored = false;
+    for (let i = 0; i < 50; i++) { if (state.lastResult) { scored = true; break; } await new Promise((r) => setTimeout(r, 200)); }
+    T.race.guard = { scorer_before_click: 'zh', scorer_after_click: state.scorerLang, scored,
+      prob: state.lastResult ? +state.lastResult.prob.toFixed(4) : null,
+      total: state.lastResult ? +(state.lastResult.scores ? state.lastResult.scores.total : 0).toFixed(4) : null,
+      status: el('status').textContent };
+  } catch (e) {
+    T.error = String(e && e.stack || e);
+  }
+  finishTest();
+}
+
+// ---- Tự kiểm đồng hồ mức thu (?metertest=1, chạy với Chrome fake-audio) --------
+// Ghi file mẫu có khoảng lặng giữa các từ (giống người đọc thật): trong lúc
+// đọc, đồng hồ trượt 1 giây không được hiện "quá nhỏ" sai; sau khi dừng ghi,
+// chữ mức live phải bị xóa và kết luận mức thu phải khớp diagnose().
+async function runMetertest() {
+  T.meter = { samples: [] };
+  try {
+    await selectLang('en');
+    state.idx = 0; renderPickers();
+    el('record').click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 9000) {
+      T.meter.samples.push({ t_ms: Date.now() - t0, text: el('meterText').textContent });
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const meterMaxDuring = state.meterMax;
+    el('record').click(); // dừng
+    for (let i = 0; i < 30; i++) { if (!el('scoreBtn').disabled) break; await new Promise((r) => setTimeout(r, 500)); }
+    T.meter.meter_max_during = +meterMaxDuring.toFixed(3);
+    T.meter.false_quiet_after_1p5s = T.meter.samples.filter((s) => s.t_ms > 1500 && s.text.includes('quá nhỏ')).length;
+    T.meter.quiet_samples_after_1p5s = T.meter.samples.filter((s) => s.t_ms > 1500 && s.text.includes('quá nhỏ')).map((s) => s.t_ms);
+    T.meter.samples_count = T.meter.samples.length;
+    T.meter.final_meter_text = el('meterText').textContent;
+    T.meter.diag_text = el('diag').textContent;
+    T.meter.diag = state.lastDiag;
+    T.meter.score_btn_enabled = !el('scoreBtn').disabled;
   } catch (e) {
     T.error = String(e && e.stack || e);
   }
