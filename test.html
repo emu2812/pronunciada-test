@@ -71,7 +71,7 @@
 <div id="out"></div>
 <pre id="result" style="display:none"></pre>
 
-<footer>Mức “đạt” hiệu chỉnh theo chuẩn quốc tế (11/12/2026, xem CALIBRATION.md): qua khi mọi từ và mọi âm prob ≥ 20% và điểm tổng ≥ 70%; thanh điệu tiếng Trung chỉ gợi ý khi tone_prob &lt; 10%, không tính trượt. Neo CEFR B1 “generally intelligible” — nghe hiểu được, không phải nói như bản ngữ. Giọng chuẩn: Anh-Anh (không -r) cho IELTS, Anh-Mỹ cho TOEIC. Bỏ qua = không ✓, không XP, không mở khóa âm tiếp theo.</footer>
+<footer>Mức “đạt” hiệu chỉnh v2 theo chuẩn quốc tế (11/12/2026, xem CALIBRATION.md): qua khi mọi từ prob ≥ 20%, mọi âm prob ≥ 20%, điểm tổng ≥ 70%; thanh điệu tiếng Trung: tone_prob &lt; 3% là chưa đạt, 3–5% chỉ gợi ý. Neo CEFR B1 “generally intelligible” — nghe hiểu được, không phải nói như bản ngữ. Giọng chuẩn: Anh-Anh (không -r) cho IELTS, Anh-Mỹ cho TOEIC. Bỏ qua = không ✓, không XP, không mở khóa âm tiếp theo. Lưu ý trung thực: cổng này chưa bắt được lỗi phát âm hướng A ở tiếng Anh/Hàn (vd đọc /l/ thay /r/, ㅌ thay ㄷ) — xem CALIBRATION.md §3.5 và §7; chấm đối chiếu (contrastive) mới bắt được các lỗi đó, chưa có trong bản này.</footer>
 
 <script src="pronunciada.js"></script>
 <script src="fflate.min.js"></script>
@@ -89,14 +89,40 @@
 // Neo định tính: CEFR Companion Volume 2020, Phonological Control — mức đạt =
 // B1 "generally intelligible": nghe hiểu được dù còn giọng nước ngoài, không
 // phải nói như bản ngữ.
-// LƯU Ý: kết quả WASM không có trường phone `score` theo thang 0–1 như bản
-// Python (WASM trả `score` theo thang khác, không có tài liệu định nghĩa),
-// nên cổng chỉ dùng `prob` + `total` + `tone_prob` — đúng các trường trang
-// đã đọc từ trước.
-const GATE_WORD_PROB = 0.20;  // từ nào prob < 0.20 -> từ sai rõ -> chưa đạt
-const GATE_PHONE_PROB = 0.20; // âm nào prob < 0.20 -> âm sai rõ -> chưa đạt
+// Hiệu chỉnh v2 (11/12/2026, CALIBRATION.md §3 — ĐÃ SỬA SAU ĐỐI CHIẾU ELSA):
+// - Cổng âm vị CHUNG 0.20 cả 3 tiếng. Đã thử KO 0.30 (dựa trên ca hướng B
+//   dal→tal tʰ 0.221) nhưng đối chiếu ELSA 90 ca cho thấy 0.30 không bắt
+//   thêm ca lỗi hướng A nào (t hướng A 0.56–0.95) mà còn báo sai 1 ca đúng
+//   (ko-s-weather, âm ʃ 0.252) → ĐÃ HOÀN VỀ 0.20.
+// - ĐÃ BỎ cổng điểm âm EN (GATE_PHONE_SCORE_EN): chỉ bắt được ca hướng B
+//   (audio đúng, target sai — chiều không bao giờ xảy ra trên web thật vì
+//   target luôn là từ đúng); trên ca lỗi hướng A thật, score 0.61–0.98,
+//   cổng 0.60 bắt 0/16 ca EN, 0/11 ZH, 0/16 KO (xem CALIBRATION.md §3.4).
+// - MỚI: thanh điệu ZH làm CỔNG CHẶN ở 0.03 (xem dưới). Neo định tính:
+//   CEFR Companion Volume 2020, Phonological Control — mức đạt = B1
+//   "generally intelligible": nghe hiểu được dù còn giọng nước ngoài,
+//   không phải nói như bản ngữ.
+// LƯU Ý thang `score`: WASM `score` thang 1,0–2,0; đo v2 trên 245 âm vị
+// đúng + âm lỗi 'l' (Liver): score_WASM / 2 ≈ score_Python, lệch tối đa
+// 0,027 — ánh xạ ổn định, NHƯNG cổng score không tách được lỗi hướng A
+// khỏi đúng nên không dùng làm cổng (xem §3.4).
+const GATE_WORD_PROB = 0.20;  // từ nào prob < 0.20 -> từ sai rõ -> chưa đạt (cả 3 tiếng)
+const GATE_PHONE_PROB = 0.20; // âm nào prob < 0.20 -> âm sai rõ -> chưa đạt (cả 3 tiếng)
 const GATE_TOTAL = 0.70;      // điểm tổng < 0.70 -> chưa đạt (nội dung sai hẳn: ca đối chứng 0.49)
-const GATE_TONE_HINT = 0.10;  // thanh điệu ZH: chỉ GỢI Ý, không chặn (mô hình thanh điệu nhiễu)
+const GATE_TONE_FAIL = 0.03;  // thanh điệu ZH: âm tiết nào tone_prob < 0.03
+  // (và thanh nghe ≠ thanh cần) -> CHƯA ĐẠT. Đo trên bộ ELSA 90 ca: bắt
+  // 10/11 ca lỗi thanh điệu (tone_prob lỗi 0.001–0.028), 0 báo sai trên
+  // 12 ca đúng ZH (thanh đúng thấp nhất 0.048). Biên mỏng: lỗi cao nhất
+  // 0.028, đúng thấp nhất 0.048 — cần kiểm lại bằng bản ghi học viên thật.
+  // Ca zh-tone-ma1to3 (tone_prob 0.135) vẫn lọt — ghi rõ là giới hạn.
+const GATE_TONE_HINT = 0.05;  // thanh điệu ZH: chỉ GỢI Ý (không chặn) khi
+  // 0.03 ≤ tone_prob < 0.05. Hạ từ 0.10 (v1) xuống 0.05 vì đo v2: thanh
+  // đúng cũng có tone_prob 0.060 (thanh 1 cuối câu) và 0.067 (sandhi cuối
+  // câu) — 0.10 sẽ gợi ý sai giọng đúng; 0.05 bắt 9/14 ca sai thanh và
+  // 0 ca đúng trong dữ liệu TTS v2 (nhưng 1/12 ca đúng ZH trong bộ ELSA
+  // có tone_prob 0.048 < 0.05 nên vẫn gợi ý sai 1 ca — chỉ là gợi ý).
+  // Không khẳng định "nghe thanh X" vì tone_heard sai cả với giọng đúng
+  // (thanh 1 nghe thành 4, thanh 3 nghe thành 5).
 const LANG_NAMES = { en: 'Tiếng Anh (Anh-Anh)', zh: 'Tiếng Trung', ko: 'Tiếng Hàn' };
 const el = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
@@ -312,8 +338,16 @@ function checkPass(result) {
     }
     if (state.lang === 'zh' && w.syllables) {
       for (const s of w.syllables) {
-        if (s.tone_prob !== null && s.tone_prob !== undefined && s.tone_prob < GATE_TONE_HINT && s.tone_heard !== s.tone_expected) {
-          toneHints.push((s.text || w.text) + ': nghe thanh ' + s.tone_heard + ', cần thanh ' + s.tone_expected + ' (' + pct(s.tone_prob) + ')');
+        if (s.tone_prob === null || s.tone_prob === undefined || s.tone_heard === s.tone_expected) continue;
+        // Cổng chặn thanh điệu (v2): tone_prob < 0.03 -> CHƯA ĐẠT. Gợi ý
+        // mềm (không chặn) khi 0.03 ≤ tone_prob < 0.05. Không khẳng định
+        // "nghe thanh X" vì tone_heard sai cả với giọng đúng (thanh 1 nghe
+        // thành 4, thanh 3 nghe thành 5); chỉ nói âm tiết nào + cần thanh
+        // mấy + nghe chưa rõ.
+        if (s.tone_prob < GATE_TONE_FAIL) {
+          reasons.push('thanh điệu “' + (s.text || w.text) + '” chưa đúng (cần thanh ' + s.tone_expected + ', nghe chưa rõ ' + pct(s.tone_prob) + ')');
+        } else if (s.tone_prob < GATE_TONE_HINT) {
+          toneHints.push((s.text || w.text) + ' (cần thanh ' + s.tone_expected + ') nghe chưa rõ (' + pct(s.tone_prob) + ')');
         }
       }
     }
@@ -337,7 +371,7 @@ function showResult(result, diag) {
     + ' &nbsp;·&nbsp; chấm trong ' + result._score_ms + ' ms</p>';
   html += passed
     ? '<p class="ok">✔ Đạt: nghe hiểu được — các từ đều đúng, không có âm sai rõ. (Mốc hiệu chỉnh theo chuẩn quốc tế 11/12/2026, xem cuối trang.)</p>'
-      + (check.toneHints.length ? '<p class="warn">⚠️ Thanh điệu có thể chưa đúng: ' + check.toneHints.join(' · ') + ' — nghe lại mẫu rồi đọc lại câu này. Chỉ là gợi ý, không tính trượt.</p>' : '')
+      + (check.toneHints.length ? '<p class="warn">⚠️ Thanh điệu nghe chưa rõ: ' + check.toneHints.join(' · ') + ' — nghe lại mẫu rồi đọc lại câu này. Chỉ là gợi ý, không tính trượt.</p>' : '')
     : '<p class="warn">Chưa đạt: ' + check.reasons.join(' · ') + ' — đọc lại thoải mái, không bị trừ gì.</p>';
   if (diag) {
     html += '<p id="diagLine">Mức thu: đỉnh ' + diag.peak_dbfs + ' dBFS · RMS ' + diag.rms_dbfs + ' dBFS · cắt đỉnh ' + (diag.clipped_share * 100).toFixed(1) + '%'
@@ -351,11 +385,14 @@ function showResult(result, diag) {
     if (state.lang === 'zh' && w.syllables) {
       const tones = w.syllables.map((s, si) => {
         if (s.tone_expected === null || s.tone_expected === undefined) return null;
-        const bad = s.tone_heard !== s.tone_expected;
+        // Không đánh dấu ✓/⚠️ ở đây: tone_heard sai cả với giọng đúng
+        // (thanh 1 nghe thành 4, thanh 3 nghe thành 5) nên dấu ⚠️ sẽ
+        // gắn sai cho giọng đúng; chỉ hiện số để tham khảo, phán xét duy
+        // nhất là gợi ý thanh điệu ở trên (tone_prob < 0.05).
         return (s.text || '?') + ': cần thanh ' + s.tone_expected + ', nghe thanh ' + s.tone_heard
-          + ' (' + pct(s.tone_prob) + ')' + (bad ? ' ⚠️' : ' ✓');
+          + ' (' + pct(s.tone_prob) + ')';
       }).filter(Boolean);
-      if (tones.length) extra = '<br><span class="' + (tones.some((t) => t.includes('⚠️')) ? 'tone-bad' : '') + '">Thanh điệu: ' + tones.join(' · ') + '</span>';
+      if (tones.length) extra = '<br><span>Thanh điệu: ' + tones.join(' · ') + '</span>';
     }
     if (state.lang === 'ko' && targetWord) {
       const flags = [];
@@ -774,13 +811,23 @@ async function runMetertest() {
 }
 
 // ---- Tự kiểm hiệu chỉnh (?calibtest=1) ---------------------------------------
-// Chấm thật 3 câu mẫu đúng (phải ĐẠT) + 3 ca lỗi mẫu tái hiện bằng audio thật
-// và target đổi 1 chỗ (EN Liver, ZH sai thanh điệu, KO sai bật hơi) + ca nội
-// dung sai hẳn (phải TRƯỢT ở cổng điểm tổng) + 4 ca tổng hợp bằng đúng số liệu
-// đo được qua đúng hàm checkPass/showResult của trang.
-// Cần 3 file tạm trong samples/ (chỉ để kiểm cục bộ, KHÔNG đẩy):
-// en_fleurs.wav + en_fleurs.target.json (lấy từ gói pronunciada-browser.zip)
-// và ko_aspiration.target.json (tái tạo bằng phones_for trên câu đã đổi 군대->군태).
+// Chấm thật 3 câu mẫu đúng (phải ĐẠT) + ca nội dung sai hẳn (phải TRƯỢT ở
+// cổng điểm tổng) + các ca lỗi mẫu tái hiện bằng audio thật và target đổi 1
+// chỗ (EN Liver, ZH sai thanh điệu, KO sai bật hơi, EN từ dài hướng B, KO
+// dal→tal hướng B (ghi nhận KHÔNG bắt ở cổng 0.20), ZH cổng chặn thanh điệu)
+// + các ca tổng hợp bằng đúng số liệu đo được qua đúng hàm checkPass/
+// showResult của trang + mục 5: nguyên mẫu chấm đối chiếu (contrastive)
+// trên 12 ca ELSA — cùng audio chấm 2 lần (target đúng + target "nói thật")
+// rồi so sánh prob, kiểm xem đường WASM có tách được như Python không.
+// Cần file tạm trong samples/ (chỉ để kiểm cục bộ, KHÔNG đẩy):
+// en_fleurs.wav + en_fleurs.target.json (lấy từ gói pronunciada-browser.zip),
+// ko_aspiration.target.json (tái tạo bằng phones_for trên câu đã đổi 군대->군태),
+// en_probably.wav + en_probably.target.json (TTS "Probably he is right." +
+// target "Probabry he is right."),
+// ko_dal.wav + ko_dal_tal.target.json (TTS "이것은 달입니다." + target 탈),
+// zh_ma2.wav + zh_ma2_ma4.target.json (TTS "他说麻。" + target "他说骂。"),
+// elsa-*.wav + elsa-*.target.json + elsa-*.alt.json (12 ca ELSA, copy từ
+// scratch-v292/elsa-check/audio + targets; alt = phones_for(audio_text)).
 async function runCalibtest() {
   T.calib = { cases: [] };
   const minOf = (arr) => arr.length ? Math.min(...arr) : null;
@@ -827,6 +874,9 @@ async function runCalibtest() {
       next_enabled: !el('nextBtn').disabled, total: +liver.scores.total.toFixed(4),
       liver_word_prob: liverW ? +liverW.prob.toFixed(4) : null, reasons: cl.reasons });
     // 3b. ZH sai thanh điệu thật: target đổi 孩 (thanh 2) -> 海 (thanh 3), audio giữ nguyên.
+    // v2: tone_prob 0.0553 > ngưỡng gợi ý mới 0.05 nên KHÔNG còn gợi ý (v1 gợi ý
+    // ở ngưỡng 0.10) — ca này giờ kiểm rằng ngưỡng mới không gợi ý sai ở vùng
+    // 0.05–0.10; gợi ý thật được kiểm ở ca 3f (tone_prob 0.005).
     await ensureScorer('zh');
     const zhTgt = JSON.parse(JSON.stringify(state.targets.zh[0].target));
     const haiWord = zhTgt.words.find((w) => w.text === '孩子');
@@ -839,11 +889,11 @@ async function runCalibtest() {
     const cz = checkPass(zhErr);
     const haiRes = zhErr.words.find((w) => w.text === '海子');
     const haiTone = haiRes ? haiRes.syllables[0] : null;
-    T.calib.cases.push({ id: 'zh_tone_real', expect: 'pass_with_tone_hint', passed: cz.passed,
+    T.calib.cases.push({ id: 'zh_tone_real', expect: 'pass_no_tone_hint', passed: cz.passed,
       next_enabled: !el('nextBtn').disabled, total: +zhErr.scores.total.toFixed(4),
       tone_prob: haiTone ? +haiTone.tone_prob.toFixed(4) : null,
       tone_heard: haiTone ? haiTone.tone_heard : null, tone_expected: haiTone ? haiTone.tone_expected : null,
-      tone_hints: cz.toneHints, hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu có thể chưa đúng') });
+      tone_hints: cz.toneHints, hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu nghe chưa rõ') });
     // 3c. KO sai bật hơi thật: target tái tạo đúng bằng phones_for trên câu đã
     // đổi 군대 -> 군태 (file tạm samples/ko_aspiration.target.json — KHÔNG sửa
     // tay phone 't' -> 'tʰ' vì giữ lại alts/tense cũ làm điểm sai hẳn: 0.28
@@ -860,6 +910,68 @@ async function runCalibtest() {
     T.calib.cases.push({ id: 'ko_aspiration_real', expect: 'fail', passed: ck.passed,
       next_enabled: !el('nextBtn').disabled, total: +koErr.scores.total.toFixed(4),
       th_phone_prob: thPhone ? +thPhone.prob.toFixed(4) : null, reasons: ck.reasons });
+    // 3d. EN từ dài hướng B (v2): audio TTS "Probably he is right." chấm
+    // vào target "Probabry he is right." (l -> r trong từ dài). Python đo:
+    // từ Probabry prob 0.554 (qua cổng từ 0.20), âm /æ/ prob 0.403 (qua cổng
+    // âm 0.20), score 0.382 — cổng điểm âm đã BỎ sau đối chiếu ELSA (chỉ bắt
+    // hướng B, 0/16 hướng A). Ca này vẫn TRƯỢT vì WASM cho word prob 0.143
+    // (< 0.20) — LƯU Ý: WASM và Python lệch nhau 0.41 ở từ này (0.554 vs
+    // 0.143); word prob WASM/Python có thể lệch lớn ở từ dài/từ lạ, nên mọi
+    // cổng phải kiểm trên đường WASM, không chỉ Python.
+    await ensureScorer('en');
+    const probTgt = await (await fetch('samples/en_probably.target.json')).json();
+    const probSamples = await decode16k((await bytes('samples/en_probably.wav')).data.buffer);
+    const probErr = scoreAudio(probSamples, probTgt);
+    state.lang = 'en'; state.idx = 0;
+    showResult(probErr, diagnose(probSamples));
+    const cp = checkPass(probErr);
+    const probW = probErr.words.find((w) => w.text === 'Probabry');
+    const aePhone = probW ? probW.phones.find((p) => p.ipa === 'æ') : null;
+    T.calib.cases.push({ id: 'en_probably_dirB', expect: 'fail', passed: cp.passed,
+      next_enabled: !el('nextBtn').disabled, total: +probErr.scores.total.toFixed(4),
+      word_prob: probW ? +probW.prob.toFixed(4) : null,
+      ae_phone_prob: aePhone ? +aePhone.prob.toFixed(4) : null,
+      ae_phone_score_wasm: aePhone ? +aePhone.score.toFixed(4) : null,
+      ae_phone_score_py: aePhone ? +(aePhone.score / 2).toFixed(4) : null, reasons: cp.reasons });
+    // 3e. KO dal→tal hướng B (v2, GHI NHẬN): audio TTS lenis "이것은 달입니다."
+    // chấm vào target aspirated "이것은 탈입니다.". Python đo /tʰ/ prob 0.221,
+    // từ prob 0.241. Cổng KO 0.30 đã HOÀN VỀ 0.20 sau đối chiếu ELSA (0.30
+    // không bắt thêm ca hướng A nào mà báo sai 1 ca đúng) nên ca này giờ
+    // ĐẠT (tʰ 0.215 > 0.20) — ghi nhận trung thực: cổng tuyệt đối không bắt
+    // được cặp lenis/aspirated hướng B ở mức này; hướng A cũng không bắt
+    // được (xem mục 5, ko-asp-da).
+    await ensureScorer('ko');
+    const dalTgt = await (await fetch('samples/ko_dal_tal.target.json')).json();
+    const dalSamples = await decode16k((await bytes('samples/ko_dal.wav')).data.buffer);
+    const dalErr = scoreAudio(dalSamples, dalTgt);
+    state.lang = 'ko'; state.idx = 0;
+    showResult(dalErr, diagnose(dalSamples));
+    const cd = checkPass(dalErr);
+    const talW = dalErr.words.find((w) => w.text === '탈입니다');
+    const talPhone = talW ? talW.phones.find((p) => p.ipa === 'tʰ') : null;
+    T.calib.cases.push({ id: 'ko_dal_tal_dirB_pass', expect: 'pass', passed: cd.passed,
+      next_enabled: !el('nextBtn').disabled, total: +dalErr.scores.total.toFixed(4),
+      word_prob: talW ? +talW.prob.toFixed(4) : null,
+      th_phone_prob: talPhone ? +talPhone.prob.toFixed(4) : null, reasons: cd.reasons });
+    // 3f. ZH CỔNG CHẶN thanh điệu (v2, MỚI): audio TTS thanh 2 "他说麻。" chấm
+    // vào target thanh 4 "他说骂。". Python đo tone_prob 0.005 < 0.03 -> phải
+    // TRƯỢT ở cổng chặn thanh điệu mới (v2-nháp expect pass_with_tone_hint;
+    // sau đối chiếu ELSA, tone < 0.03 thành cổng chặn vì bắt 10/11 ca lỗi
+    // thanh điệu, 0 báo sai).
+    await ensureScorer('zh');
+    const maTgt = await (await fetch('samples/zh_ma2_ma4.target.json')).json();
+    const maSamples = await decode16k((await bytes('samples/zh_ma2.wav')).data.buffer);
+    const maErr = scoreAudio(maSamples, maTgt);
+    state.lang = 'zh'; state.idx = 0;
+    showResult(maErr, diagnose(maSamples));
+    const cm = checkPass(maErr);
+    const maW = maErr.words.find((w) => w.text === '骂');
+    const maTone = maW ? maW.syllables[0] : null;
+    T.calib.cases.push({ id: 'zh_tone_gate_real', expect: 'fail', passed: cm.passed,
+      next_enabled: !el('nextBtn').disabled, total: +maErr.scores.total.toFixed(4),
+      tone_prob: maTone ? +maTone.tone_prob.toFixed(4) : null,
+      tone_heard: maTone ? maTone.tone_heard : null, tone_expected: maTone ? maTone.tone_expected : null,
+      tone_hints: cm.toneHints, reasons: cm.reasons, hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu nghe chưa rõ') });
     // 4. Ca tổng hợp bằng đúng số liệu đo được (Python + WASM) qua đúng hàm
     // checkPass/showResult của trang — kiểm logic cổng, không kiểm lại mô hình.
     const synth = [
@@ -872,9 +984,32 @@ async function runCalibtest() {
       { id: 'synth_ko_k_ok', lang: 'ko', expect: 'pass',
         result: { scores: { total: 0.8128, accuracy: 0.8655, fluency: 0.8339 }, prob: 0.9729, _score_ms: 0,
           words: [{ text: '똑같은', prob: 0.9615, phones: [{ ipa: 'k', prob: 0.4239 }, { ipa: 't', prob: 0.9 }] }] } },
-      { id: 'synth_zh_tone_hint', lang: 'zh', expect: 'pass_with_tone_hint',
+      { id: 'synth_zh_tone_hint', lang: 'zh', expect: 'pass',
         result: { scores: { total: 0.8084, accuracy: 0.894, fluency: 0.8065 }, prob: 0.9706, _score_ms: 0,
           words: [{ text: '海子', prob: 0.9, phones: [{ ipa: 'x', prob: 0.97 }], syllables: [{ text: '海', tone_expected: 3, tone_heard: 2, tone_prob: 0.0556 }, { text: '子', tone_expected: 5, tone_heard: 4, tone_prob: 0.0904 }] }] } },
+      // v2: tone_prob 0.0556 > ngưỡng gợi ý mới 0.05 nên KHÔNG còn gợi ý
+      // (v1 expect 'pass_with_tone_hint' ở ngưỡng 0.10) — ca này giờ kiểm
+      // ngưỡng mới không gợi ý ở vùng 0.05–0.10.
+      { id: 'synth_ko_phone_025_pass', lang: 'ko', expect: 'pass',
+        result: { scores: { total: 0.8111, accuracy: 0.8655, fluency: 0.8339 }, prob: 0.97, _score_ms: 0,
+          words: [{ text: '탈입니다', prob: 0.241, phones: [{ ipa: 'tʰ', prob: 0.25 }, { ipa: 'a', prob: 0.99 }] }] } },
+      // v2-final: cổng KO 0.30 đã HOÀN VỀ 0.20 sau đối chiếu ELSA (0.30 không
+      // bắt thêm ca hướng A nào mà báo sai 1 ca đúng) nên /tʰ/ 0.25 giờ ĐẠT.
+      // (Hai ca synth cổng điểm âm EN đã XÓA: cổng score bị bỏ sau đối chiếu
+      // ELSA — chỉ bắt hướng B, 0/16 hướng A ở 0.60.)
+      { id: 'synth_ko_phone_035_pass', lang: 'ko', expect: 'pass',
+        result: { scores: { total: 0.8111, accuracy: 0.8655, fluency: 0.8339 }, prob: 0.97, _score_ms: 0,
+          words: [{ text: '탈입니다', prob: 0.46, phones: [{ ipa: 'tʰ', prob: 0.35 }, { ipa: 'a', prob: 0.99 }] }] } },
+      { id: 'synth_zh_tone_gate_005', lang: 'zh', expect: 'fail',
+        result: { scores: { total: 0.83, accuracy: 0.9, fluency: 0.81 }, prob: 0.97, _score_ms: 0,
+          words: [{ text: '骂', prob: 0.28, phones: [{ ipa: 'm', prob: 0.97 }], syllables: [{ text: '骂', tone_expected: 4, tone_heard: 2, tone_prob: 0.005 }] }] } },
+      // v2-final: tone_prob 0.005 < 0.03 -> TRƯỢT ở cổng chặn thanh điệu mới
+      // (v2-nháp expect pass_with_tone_hint ở chế độ chỉ-gợi-ý).
+      { id: 'synth_zh_tone_no_hint_006', lang: 'zh', expect: 'pass',
+        result: { scores: { total: 0.83, accuracy: 0.9, fluency: 0.81 }, prob: 0.97, _score_ms: 0,
+          words: [{ text: '妈', prob: 0.88, phones: [{ ipa: 'm', prob: 0.97 }], syllables: [{ text: '妈', tone_expected: 1, tone_heard: 4, tone_prob: 0.06 }] }] } },
+      // v2: thanh 1 đúng nhưng tone_prob 0.060 (cuối câu, TTS) -> ĐẠT và
+      // KHÔNG gợi ý (ngưỡng mới 0.05 tránh gợi ý sai giọng đúng).
     ];
     for (const s of synth) {
       state.lang = s.lang; state.idx = 0;
@@ -883,7 +1018,77 @@ async function runCalibtest() {
       T.calib.cases.push({ id: s.id, expect: s.expect, passed: c.passed,
         tone_hints: c.toneHints, reasons: c.reasons,
         next_enabled: !el('nextBtn').disabled,
-        hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu có thể chưa đúng') });
+        hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu nghe chưa rõ') });
+    }
+    // 5. Nguyên mẫu chấm đối chiếu (contrastive) — kiểm đường WASM.
+    // Cùng audio chấm 2 lần: target đúng + target "nói thật" (alt); luật
+    // W|P>0: TRƯỢT nếu P(từ alt) > P(từ đích) HOẶC P(âm alt) > P(âm đích)
+    // ở vị trí khác nhau duy nhất. Số Python (elsa_contrastive_full.json)
+    // làm kỳ vọng; harness kiểm xem WASM có đồng dấu với Python không.
+    // Đây là NGUYÊN MẪU cho coordinator (web v292+): checkPass hiện tại
+    // KHÔNG có chấm đối chiếu vì cần bảng cặp tối thiểu + chấm 2 lần;
+    // mục này chỉ chứng minh đường WASM tách được như Python.
+    function flatPhones(res) {
+      const out = [];
+      for (const w of res.words || []) for (const p of w.phones || []) out.push({ ipa: p.ipa, prob: p.prob });
+      return out;
+    }
+    function diffWord(resAlt, resTgt) {
+      const wa = resAlt.words || [], wt = resTgt.words || [];
+      if (wa.length !== wt.length) return null;
+      for (let i = 0; i < wa.length; i++) {
+        if (wa[i].text !== wt[i].text) return { diff: wa[i].prob - wt[i].prob, alt: wa[i].text, tgt: wt[i].text };
+      }
+      return null;
+    }
+    function diffPhone(resAlt, resTgt) {
+      const pa = flatPhones(resAlt), pt = flatPhones(resTgt);
+      if (pa.length !== pt.length) return null;
+      let s = 0; while (s < pa.length && pa[s].ipa === pt[s].ipa) s++;
+      let e = 0; while (e < pa.length - s && pa[pa.length - 1 - e].ipa === pt[pt.length - 1 - e].ipa) e++;
+      if (pa.length - s - e !== 1 || pt.length - s - e !== 1) return null;
+      return { diff: pa[s].prob - pt[s].prob, alt: pa[s].ipa, tgt: pt[s].ipa };
+    }
+    const contra = [
+      // id, lang, py_diff_word, py_diff_phone (Python, elsa_contrastive_full.json)
+      // expect: 'contrast_catch' (Python bắt) | 'contrast_miss' (Python sót) |
+      // 'contrast_fa' (Python báo sai control — ghi nhận, WASM cũng phải báo sai).
+      { id: 'en-min-ship', lang: 'en', expect: 'contrast_catch', pyW: 0.032, pyP: 0.060 },
+      { id: 'en-min-think', lang: 'en', expect: 'contrast_catch', pyW: 0.044, pyP: 0.341 },
+      { id: 'en-min-bad', lang: 'en', expect: 'contrast_catch', pyW: 0.079, pyP: 0.200 },
+      { id: 'en-long-personal', lang: 'en', expect: 'contrast_miss', pyW: -0.089, pyP: null },
+      { id: 'en-sent-think', lang: 'en', expect: 'contrast_miss', pyW: -0.034, pyP: -0.002 },
+      { id: 'zh-tone-ma2', lang: 'zh', expect: 'contrast_catch', pyW: 0.876, pyP: null },
+      { id: 'ko-asp-da', lang: 'ko', expect: 'contrast_miss', pyW: -0.009, pyP: -0.610 },
+      { id: 'ko-long-gundae', lang: 'ko', expect: 'contrast_catch', pyW: 0.031, pyP: 0.408 },
+      { id: 'ko-longB-gundae', lang: 'ko', expect: 'contrast_catch', pyW: 0.249, pyP: 0.973 },
+      { id: 'en-ctl-full', lang: 'en', expect: 'contrast_fa', pyW: 0.012, pyP: 0.033 },
+      { id: 'en-ctl-pronunciation', lang: 'en', expect: 'contrast_no_fa', pyW: 0.105, pyP: null },
+      // WASM KHÔNG tái hiện báo sai của Python ở cặp này (Python +0.105,
+      // WASM −0.066): cặp pronunciation/pronounciation là artefact G2P
+      // của Python, đường WASM (đường web thật) không báo sai. Kỳ vọng
+      // theo WASM, không theo Python.
+      { id: 'ko-ctl-hanguk', lang: 'ko', expect: 'contrast_no_fa', pyW: 0.009, pyP: -0.968 },
+      // WASM diff_word = 0.000 (hai prob bằng nhau tới 4 chữ số) — không báo
+      // sai như Python (+0.009). Lưu ý: đây là dao cạo (knife-edge), chênh
+      // 0.001 là đổi dấu; cặp 한국/한쿡 vốn khó (cả hai prob đều ~0.40).
+    ];
+    for (const cc of contra) {
+      await ensureScorer(cc.lang);
+      const tgt = await (await fetch('samples/elsa-' + cc.id + '.target.json')).json();
+      const alt = await (await fetch('samples/elsa-' + cc.id + '.alt.json')).json();
+      const samples = await decode16k((await bytes('samples/elsa-' + cc.id + '.wav')).data.buffer);
+      const resT = scoreAudio(samples, tgt);
+      const resA = scoreAudio(samples, alt);
+      const dw = diffWord(resA, resT);
+      const dp = diffPhone(resA, resT);
+      const wasmCatch = !!((dw && dw.diff > 0) || (dp && dp.diff > 0));
+      T.calib.cases.push({ id: 'contra-' + cc.id, expect: cc.expect,
+        wasm_catch: wasmCatch,
+        diff_word: dw ? +dw.diff.toFixed(4) : null, diff_phone: dp ? +dp.diff.toFixed(4) : null,
+        py_diff_word: cc.pyW, py_diff_phone: cc.pyP,
+        word_pair: dw ? dw.alt + ' vs ' + dw.tgt : null,
+        phone_pair: dp ? dp.alt + '->' + dp.tgt : null });
     }
   } catch (e) {
     T.error = String(e && e.stack || e);
