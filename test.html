@@ -71,14 +71,32 @@
 <div id="out"></div>
 <pre id="result" style="display:none"></pre>
 
-<footer>Mức “đạt” tạm thời: điểm tổng ≥ 75%. Đây chỉ là mốc thử nghiệm — người nói đúng vẫn có thể bị chấm thấp ở vài âm/thanh điệu, nên điểm từng âm mới là thứ để xem. Bỏ qua = không ✓, không XP, không mở khóa âm tiếp theo.</footer>
+<footer>Mức “đạt” hiệu chỉnh theo chuẩn quốc tế (11/12/2026, xem CALIBRATION.md): qua khi mọi từ và mọi âm prob ≥ 20% và điểm tổng ≥ 70%; thanh điệu tiếng Trung chỉ gợi ý khi tone_prob &lt; 10%, không tính trượt. Neo CEFR B1 “generally intelligible” — nghe hiểu được, không phải nói như bản ngữ. Giọng chuẩn: Anh-Anh (không -r) cho IELTS, Anh-Mỹ cho TOEIC. Bỏ qua = không ✓, không XP, không mở khóa âm tiếp theo.</footer>
 
 <script src="pronunciada.js"></script>
 <script src="fflate.min.js"></script>
 <script>
 'use strict';
 // ---- Trạng thái -------------------------------------------------------------
-const PASS_TOTAL = 0.75; // TẠM THỜI — chưa chốt, sẽ hiệu chỉnh trên bản ghi người học thật.
+// Quy tắc "đạt" hiệu chỉnh theo chuẩn quốc tế (CALIBRATION.md, 11/12/2026).
+// prob của Pronunciada là xác suất chấp nhận đã hiệu chuẩn trên giọng người học
+// được chuyên gia chấm (README dự án); < 0.20 nghĩa là mô hình tin chắc từ/âm
+// đó nói sai. Mốc cũ (chỉ điểm tổng ≥ 0.75) cho lọt cả 3 ca lỗi đo được
+// (Liver total 0.85, sai thanh điệu ZH total 0.81, sai bật hơi KO total 0.81),
+// và mốc 0.75 không có cơ sở trong tài liệu Microsoft Learn: Azure không công
+// bố mốc đạt; số 0.75 trong tài liệu Azure chỉ là ngưỡng tin cậy phát hiện
+// ngắt câu, không phải mốc đạt phát âm.
+// Neo định tính: CEFR Companion Volume 2020, Phonological Control — mức đạt =
+// B1 "generally intelligible": nghe hiểu được dù còn giọng nước ngoài, không
+// phải nói như bản ngữ.
+// LƯU Ý: kết quả WASM không có trường phone `score` theo thang 0–1 như bản
+// Python (WASM trả `score` theo thang khác, không có tài liệu định nghĩa),
+// nên cổng chỉ dùng `prob` + `total` + `tone_prob` — đúng các trường trang
+// đã đọc từ trước.
+const GATE_WORD_PROB = 0.20;  // từ nào prob < 0.20 -> từ sai rõ -> chưa đạt
+const GATE_PHONE_PROB = 0.20; // âm nào prob < 0.20 -> âm sai rõ -> chưa đạt
+const GATE_TOTAL = 0.70;      // điểm tổng < 0.70 -> chưa đạt (nội dung sai hẳn: ca đối chứng 0.49)
+const GATE_TONE_HINT = 0.10;  // thanh điệu ZH: chỉ GỢI Ý, không chặn (mô hình thanh điệu nhiễu)
 const LANG_NAMES = { en: 'Tiếng Anh (Anh-Anh)', zh: 'Tiếng Trung', ko: 'Tiếng Hàn' };
 const el = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
@@ -86,6 +104,7 @@ const AUTOTEST = q.get('autotest') === '1';
 const MICTEST = q.get('mictest') === '1';
 const RACETEST = q.get('racetest') === '1';
 const METERTEST = q.get('metertest') === '1';
+const CALIBTEST = q.get('calibtest') === '1';
 // Mô hình chấm nằm trong gói trình duyệt của dự án trên Hugging Face
 // (pronunciada-browser.zip, 93 MB, ghim đúng commit) — file model.onnx trần
 // (52 MB) vượt giới hạn tải 25 MB/file qua trình duyệt của GitHub nên không
@@ -277,21 +296,49 @@ function scoreAudio(samples, target) {
   return result;
 }
 function cur() { return state.targets[state.lang][state.idx]; }
-function passProvisional(result) { return result.scores && result.scores.total >= PASS_TOTAL; }
+// Kiểm đạt theo quy tắc đã hiệu chỉnh (CALIBRATION.md).
+// Trả về { passed, reasons[], toneHints[] }: reasons là các lỗi khiến chưa đạt
+// (tối đa 2, lấy nặng nhất); toneHints chỉ là gợi ý thanh điệu ZH, không làm trượt.
+function checkPass(result) {
+  const reasons = [];
+  const toneHints = [];
+  const total = result.scores ? result.scores.total : result.prob;
+  if (!(total >= GATE_TOTAL)) reasons.push('điểm tổng ' + pct(total) + ' (cần ≥ ' + Math.round(GATE_TOTAL * 100) + '%)');
+  let worstWord = null, worstPhone = null;
+  for (const w of result.words || []) {
+    if (w.prob < GATE_WORD_PROB && (!worstWord || w.prob < worstWord.prob)) worstWord = w;
+    for (const p of w.phones || []) {
+      if (p.prob < GATE_PHONE_PROB && (!worstPhone || p.prob < worstPhone.prob)) worstPhone = { ipa: p.ipa, prob: p.prob, word: w.text };
+    }
+    if (state.lang === 'zh' && w.syllables) {
+      for (const s of w.syllables) {
+        if (s.tone_prob !== null && s.tone_prob !== undefined && s.tone_prob < GATE_TONE_HINT && s.tone_heard !== s.tone_expected) {
+          toneHints.push((s.text || w.text) + ': nghe thanh ' + s.tone_heard + ', cần thanh ' + s.tone_expected + ' (' + pct(s.tone_prob) + ')');
+        }
+      }
+    }
+  }
+  if (worstWord) reasons.push('từ “' + worstWord.text + '” chưa đúng (' + pct(worstWord.prob) + ')');
+  if (worstPhone) reasons.push('âm /' + worstPhone.ipa + '/ trong “' + worstPhone.word + '” chưa đúng (' + pct(worstPhone.prob) + ')');
+  return { passed: reasons.length === 0, reasons: reasons.slice(0, 2), toneHints };
+}
+function passProvisional(result) { return checkPass(result).passed; }
 
 // ---- Hiển thị kết quả -------------------------------------------------------
 function phoneClass(p) { return p < 0.5 ? 'p-bad' : (p < 0.8 ? 'p-mid' : 'p-good'); }
 function showResult(result, diag) {
   state.lastResult = result;
   const total = result.scores ? result.scores.total : result.prob;
-  const passed = passProvisional(result);
+  const check = checkPass(result);
+  const passed = check.passed;
   let html = '<p>Điểm tổng câu: <b>' + pct(total) + '</b>'
     + ' &nbsp;·&nbsp; độ chính xác: ' + pct(result.scores && result.scores.accuracy)
     + ' &nbsp;·&nbsp; trôi chảy: ' + pct(result.scores && result.scores.fluency)
     + ' &nbsp;·&nbsp; chấm trong ' + result._score_ms + ' ms</p>';
   html += passed
-    ? '<p class="ok">✔ Đạt mốc tạm thời (≥ 75%). Mốc này chưa chốt — xem điểm từng âm bên dưới mới là chính.</p>'
-    : '<p class="warn">Chưa đạt mốc tạm thời 75% — đọc lại thoải mái, không bị trừ gì. (Mốc tạm thời, chưa chốt.)</p>';
+    ? '<p class="ok">✔ Đạt: nghe hiểu được — các từ đều đúng, không có âm sai rõ. (Mốc hiệu chỉnh theo chuẩn quốc tế 11/12/2026, xem cuối trang.)</p>'
+      + (check.toneHints.length ? '<p class="warn">⚠️ Thanh điệu có thể chưa đúng: ' + check.toneHints.join(' · ') + ' — nghe lại mẫu rồi đọc lại câu này. Chỉ là gợi ý, không tính trượt.</p>' : '')
+    : '<p class="warn">Chưa đạt: ' + check.reasons.join(' · ') + ' — đọc lại thoải mái, không bị trừ gì.</p>';
   if (diag) {
     html += '<p id="diagLine">Mức thu: đỉnh ' + diag.peak_dbfs + ' dBFS · RMS ' + diag.rms_dbfs + ' dBFS · cắt đỉnh ' + (diag.clipped_share * 100).toFixed(1) + '%'
       + (diag.warnings.length ? '<br><span class="warn">' + diag.warnings.join('<br>') + '</span>' : ' <span class="ok">— mức thu ổn.</span>') + '</p>';
@@ -521,6 +568,7 @@ async function start() {
   }
   if (AUTOTEST) { await runAutotest(); return; }
   if (MICTEST) { await runMictest(); return; }
+  if (CALIBTEST) { await runCalibtest(); return; }
   if (RACETEST) { await runRacetest(); return; }
   if (METERTEST) { await runMetertest(); return; }
   renderPickers();
@@ -531,7 +579,7 @@ var Module = {
   locateFile: (path) => path,
   onRuntimeInitialized: () => { start().catch((e) => {
     el('status').textContent = 'Lỗi khởi động: ' + e.message;
-    if (AUTOTEST || MICTEST) { T.error = String(e); finishTest(); }
+    if (AUTOTEST || MICTEST || CALIBTEST) { T.error = String(e); finishTest(); }
   }); },
 };
 
@@ -719,6 +767,124 @@ async function runMetertest() {
     T.meter.diag_text = el('diag').textContent;
     T.meter.diag = state.lastDiag;
     T.meter.score_btn_enabled = !el('scoreBtn').disabled;
+  } catch (e) {
+    T.error = String(e && e.stack || e);
+  }
+  finishTest();
+}
+
+// ---- Tự kiểm hiệu chỉnh (?calibtest=1) ---------------------------------------
+// Chấm thật 3 câu mẫu đúng (phải ĐẠT) + 3 ca lỗi mẫu tái hiện bằng audio thật
+// và target đổi 1 chỗ (EN Liver, ZH sai thanh điệu, KO sai bật hơi) + ca nội
+// dung sai hẳn (phải TRƯỢT ở cổng điểm tổng) + 4 ca tổng hợp bằng đúng số liệu
+// đo được qua đúng hàm checkPass/showResult của trang.
+// Cần 3 file tạm trong samples/ (chỉ để kiểm cục bộ, KHÔNG đẩy):
+// en_fleurs.wav + en_fleurs.target.json (lấy từ gói pronunciada-browser.zip)
+// và ko_aspiration.target.json (tái tạo bằng phones_for trên câu đã đổi 군대->군태).
+async function runCalibtest() {
+  T.calib = { cases: [] };
+  const minOf = (arr) => arr.length ? Math.min(...arr) : null;
+  try {
+    // 1. Ba câu mẫu đúng phải ĐẠT (chấm thật qua đúng đường trang).
+    for (const lang of ['en', 'zh', 'ko']) {
+      await ensureScorer(lang);
+      const s = state.targets[lang][0];
+      const samples = await decode16k((await bytes('samples/' + s.sample_wav.split('/').pop())).data.buffer);
+      const r = scoreAudio(samples, s.target);
+      state.lang = lang; state.idx = 0;
+      showResult(r, diagnose(samples));
+      const c = checkPass(r);
+      T.calib.cases.push({ id: lang + '_correct', expect: 'pass', passed: c.passed,
+        next_enabled: !el('nextBtn').disabled,
+        total: +r.scores.total.toFixed(4),
+        min_word_prob: +minOf(r.words.map((w) => w.prob)).toFixed(4),
+        min_phone_prob: +minOf(r.words.flatMap((w) => w.phones.map((p) => p.prob))).toFixed(4),
+        tone_hints: c.toneHints.length, reasons: c.reasons });
+    }
+    // 2. Nội dung sai hẳn phải TRƯỢT (giọng EN chấm vào câu EN khác).
+    await ensureScorer('en');
+    state.lang = 'en'; state.idx = 1;
+    const wrongSamples = await decode16k((await bytes('samples/en_gb.wav')).data.buffer);
+    const wrong = scoreAudio(wrongSamples, state.targets.en[1].target);
+    showResult(wrong, diagnose(wrongSamples));
+    const cw = checkPass(wrong);
+    T.calib.cases.push({ id: 'en_wrong_content', expect: 'fail', passed: cw.passed,
+      next_enabled: !el('nextBtn').disabled, total: +wrong.scores.total.toFixed(4), reasons: cw.reasons });
+    // 3a. EN Liver thật: audio FLEURS + target đổi river -> Liver (âm đầu ɹ -> l).
+    await ensureScorer('en');
+    const enTgt = await (await fetch('samples/en_fleurs.target.json')).json();
+    const liverTgt = JSON.parse(JSON.stringify(enTgt));
+    const riverWord = liverTgt.words.find((w) => w.text === 'River');
+    riverWord.text = 'Liver';
+    riverWord.syllables[0].phones[0].ipa = 'l';
+    const enFl = await decode16k((await bytes('samples/en_fleurs.wav')).data.buffer);
+    const liver = scoreAudio(enFl, liverTgt);
+    state.lang = 'en'; state.idx = 0;
+    showResult(liver, diagnose(enFl));
+    const cl = checkPass(liver);
+    const liverW = liver.words.find((w) => w.text === 'Liver');
+    T.calib.cases.push({ id: 'en_liver_real', expect: 'fail', passed: cl.passed,
+      next_enabled: !el('nextBtn').disabled, total: +liver.scores.total.toFixed(4),
+      liver_word_prob: liverW ? +liverW.prob.toFixed(4) : null, reasons: cl.reasons });
+    // 3b. ZH sai thanh điệu thật: target đổi 孩 (thanh 2) -> 海 (thanh 3), audio giữ nguyên.
+    await ensureScorer('zh');
+    const zhTgt = JSON.parse(JSON.stringify(state.targets.zh[0].target));
+    const haiWord = zhTgt.words.find((w) => w.text === '孩子');
+    haiWord.text = '海子';
+    haiWord.syllables[0].tone = 3; haiWord.syllables[0].tone_lexical = 3;
+    const zhSamples = await decode16k((await bytes('samples/zh.wav')).data.buffer);
+    const zhErr = scoreAudio(zhSamples, zhTgt);
+    state.lang = 'zh'; state.idx = 0;
+    showResult(zhErr, diagnose(zhSamples));
+    const cz = checkPass(zhErr);
+    const haiRes = zhErr.words.find((w) => w.text === '海子');
+    const haiTone = haiRes ? haiRes.syllables[0] : null;
+    T.calib.cases.push({ id: 'zh_tone_real', expect: 'pass_with_tone_hint', passed: cz.passed,
+      next_enabled: !el('nextBtn').disabled, total: +zhErr.scores.total.toFixed(4),
+      tone_prob: haiTone ? +haiTone.tone_prob.toFixed(4) : null,
+      tone_heard: haiTone ? haiTone.tone_heard : null, tone_expected: haiTone ? haiTone.tone_expected : null,
+      tone_hints: cz.toneHints, hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu có thể chưa đúng') });
+    // 3c. KO sai bật hơi thật: target tái tạo đúng bằng phones_for trên câu đã
+    // đổi 군대 -> 군태 (file tạm samples/ko_aspiration.target.json — KHÔNG sửa
+    // tay phone 't' -> 'tʰ' vì giữ lại alts/tense cũ làm điểm sai hẳn: 0.28
+    // thay vì 0.08), audio giữ nguyên.
+    await ensureScorer('ko');
+    const koTgt = await (await fetch('samples/ko_aspiration.target.json')).json();
+    const koSamples = await decode16k((await bytes('samples/ko.wav')).data.buffer);
+    const koErr = scoreAudio(koSamples, koTgt);
+    state.lang = 'ko'; state.idx = 0;
+    showResult(koErr, diagnose(koSamples));
+    const ck = checkPass(koErr);
+    const taeW = koErr.words.find((w) => w.text === '군태');
+    const thPhone = taeW ? taeW.phones.find((p) => p.ipa === 'tʰ') : null;
+    T.calib.cases.push({ id: 'ko_aspiration_real', expect: 'fail', passed: ck.passed,
+      next_enabled: !el('nextBtn').disabled, total: +koErr.scores.total.toFixed(4),
+      th_phone_prob: thPhone ? +thPhone.prob.toFixed(4) : null, reasons: ck.reasons });
+    // 4. Ca tổng hợp bằng đúng số liệu đo được (Python + WASM) qua đúng hàm
+    // checkPass/showResult của trang — kiểm logic cổng, không kiểm lại mô hình.
+    const synth = [
+      { id: 'synth_en_liver_word', lang: 'en', expect: 'fail',
+        result: { scores: { total: 0.8511, accuracy: 0.8865, fluency: 0.9199 }, prob: 0.9797, _score_ms: 0,
+          words: [{ text: 'Liver', prob: 0.0276, phones: [{ ipa: 'l', prob: 0.8764 }, { ipa: 'ɪ', prob: 0.986 }, { ipa: 'v', prob: 0.99 }, { ipa: 'ɜ˞', prob: 0.99 }] }] } },
+      { id: 'synth_zh_zai_ok', lang: 'zh', expect: 'pass',
+        result: { scores: { total: 0.8084, accuracy: 0.9166, fluency: 0.8065 }, prob: 0.9706, _score_ms: 0,
+          words: [{ text: '在', prob: 0.4816, phones: [{ ipa: 'ts', prob: 0.967 }, { ipa: 'aɪ', prob: 0.997 }], syllables: [{ text: '在', tone_expected: 4, tone_heard: 4, tone_prob: 0.44 }] }] } },
+      { id: 'synth_ko_k_ok', lang: 'ko', expect: 'pass',
+        result: { scores: { total: 0.8128, accuracy: 0.8655, fluency: 0.8339 }, prob: 0.9729, _score_ms: 0,
+          words: [{ text: '똑같은', prob: 0.9615, phones: [{ ipa: 'k', prob: 0.4239 }, { ipa: 't', prob: 0.9 }] }] } },
+      { id: 'synth_zh_tone_hint', lang: 'zh', expect: 'pass_with_tone_hint',
+        result: { scores: { total: 0.8084, accuracy: 0.894, fluency: 0.8065 }, prob: 0.9706, _score_ms: 0,
+          words: [{ text: '海子', prob: 0.9, phones: [{ ipa: 'x', prob: 0.97 }], syllables: [{ text: '海', tone_expected: 3, tone_heard: 2, tone_prob: 0.0556 }, { text: '子', tone_expected: 5, tone_heard: 4, tone_prob: 0.0904 }] }] } },
+    ];
+    for (const s of synth) {
+      state.lang = s.lang; state.idx = 0;
+      showResult(s.result, null);
+      const c = checkPass(s.result);
+      T.calib.cases.push({ id: s.id, expect: s.expect, passed: c.passed,
+        tone_hints: c.toneHints, reasons: c.reasons,
+        next_enabled: !el('nextBtn').disabled,
+        hint_shown_in_dom: el('out').innerHTML.includes('Thanh điệu có thể chưa đúng') });
+    }
   } catch (e) {
     T.error = String(e && e.stack || e);
   }
